@@ -5,3 +5,8 @@ local.properties
 .idea/
 .kotlin/
 *.iml
+# Signing keys never belong here: the repo is public.
+*.jks
+*.keystore
+*.p12
+keystore.properties

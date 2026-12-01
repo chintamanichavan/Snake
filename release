@@ -1,0 +1,137 @@
+#!/bin/bash -p
+# ./release: a signed APK (direct install) and app bundle (Google Play), checked before they count.
+# No arguments, any cwd. Exit 0 made, 1 something failed, 2 could not start. On 1 or 2 no release
+# folder is left. The password is asked for once, passed to the tools on stdin, never stored.
+# Not covered: whether the app works (play the APK on a device before giving it to anyone), and the
+# bundle's contents beyond its signature (the same build made both).
+
+# Start again with an empty environment, so no inherited variable (Java or Git options, a traced or
+# exported shell, ./check's own test switches) can change what is built or see the password. HOME
+# stays, so ~/.gitconfig and ~/.gradle still count.
+if [ "$1" != --clean ]; then
+  [ $# = 0 ] || { echo "release: takes no arguments" >&2; exit 2; }
+  keep=()
+  if [ "$RELEASE_TEST" = 1 ]; then   # tests swap these in; ignored unless asked for
+    for v in TEST KEY OUT JDK BT LIMIT; do n="RELEASE_$v"; keep+=("$n=${!n}"); done
+  fi
+  exec /usr/bin/env -i HOME="$HOME" TERM="$TERM" TMPDIR="${TMPDIR:-/tmp}" "${keep[@]}" /bin/bash -p "$0" --clean
+fi
+# --clean is only for the line above: by hand, it must not let an inherited variable through.
+if [ $# != 1 ] || env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' |
+  grep -qvxE 'HOME|TERM|TMPDIR|PWD|OLDPWD|SHLVL|_|RELEASE_(TEST|KEY|OUT|JDK|BT|LIMIT)'; then
+  echo "release: takes no arguments" >&2; exit 2
+fi
+cd "$(dirname "$0")" || exit 2
+repo=$(pwd -P)
+
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+export PATH="$JAVA_HOME/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+jdk="$JAVA_HOME/bin"
+bt="$HOME/Library/Android/sdk/build-tools/36.0.0"
+key="$HOME/.android-keys/snake.jks"
+out="$HOME/snake-releases"   # outside the repo: a clean must not lose a mapping or forget a version
+limit=600   # seconds per command; the password prompt has none
+
+stop() { echo "release: $1" >&2; exit 2; }
+fail() { echo "release: $1" >&2; exit 1; }
+# macOS has no timeout(1). The alarm survives exec, and stdin still reaches the command.
+lim() { /usr/bin/perl -e 'alarm shift; exec @ARGV; exit 127' "$limit" "$@"; }
+hex() { tr -d ':[:space:]' | tr 'A-F' 'a-f'; }
+late() { [ "$1" != 142 ] || printf ' (no answer in %ss)' "$limit"; }
+one() { [ -n "$1" ] && [ "$(printf '%s\n' "$1" | wc -l)" -eq 1 ]; }
+
+if [ "$RELEASE_TEST" = 1 ]; then
+  jdk="${RELEASE_JDK:-$jdk}"; bt="${RELEASE_BT:-$bt}"; limit="${RELEASE_LIMIT:-$limit}"
+  key="$RELEASE_KEY"; out="$RELEASE_OUT"
+  case "$out" in /*) ;; *) stop "a test needs an absolute RELEASE_OUT" ;; esac
+  parent=$(cd "$(dirname "$out")" 2>/dev/null && pwd -P) || stop "no folder to hold $out"
+  home=$(cd "$HOME" && pwd -P) || stop "no home"
+  [ ! -L "$out" ] || stop "a test may not write to $out, a link"
+  case "$parent/$(basename "$out")/" in "$repo"/*|"$home"/snake-releases/*|*/../|*/./) stop "a test may not write to $out" ;; esac
+  echo "release: TEST RELEASE, not for anyone" >&2
+fi
+
+# 1. Everything needed, before any work.
+for tool in "$jdk/jarsigner" "$jdk/keytool" "$bt/apksigner" "$bt/aapt2"; do
+  [ -x "$tool" ] || stop "missing $tool"
+done
+[ -f local.properties ] || stop "no local.properties (it names the SDK)"
+[ -f "$key" ] || stop "no key at $key (README: Release)"
+case "$(stat -f %Lp "$key")" in *00) ;; *) stop "$key can be read by others: chmod 600 it" ;; esac
+tree=$(lim git status --porcelain --untracked-files=all) || stop "not a git repository"
+[ -z "$tree" ] || stop "uncommitted changes: commit or remove them first"
+commit=$(lim git rev-parse HEAD) || stop "no commit to release"
+mkdir -p "$out" 2>/dev/null || stop "cannot make $out"
+
+# The work folder is also the lock: mkdir succeeds for one release at a time. It is beside the
+# destination, so the last step is one rename on the same disk.
+work="$out/.work"
+mkdir "$work" 2>/dev/null || { [ -e "$work" ] && stop "$work exists: another release is running, or one was killed (then remove it)"; stop "cannot make $work"; }
+src=
+tty=$(stty -g 2>/dev/null)
+# shellcheck disable=SC2329 # called by the trap
+tidy() { [ -z "$tty" ] || stty "$tty"; [ -z "$work" ] || rm -rf "$work"; [ -z "$src" ] || rm -rf "$src"; }
+trap tidy EXIT
+trap 'echo >&2; echo "release: interrupted" >&2; exit 1' INT TERM HUP
+
+# 2. Check and build a fresh copy of the commit itself, so what is recorded is what was built:
+# no ignored file, no edit made meanwhile, no other build's output can get in.
+src=$(mktemp -d) || stop "cannot make a folder to build in"
+lim git archive -o "$work/src.tar" "$commit" && tar -xf "$work/src.tar" -C "$src" || stop "cannot copy $commit"
+rm "$work/src.tar"; cp local.properties "$src/" || stop "cannot copy local.properties"
+[ -f "$src/release-cert.sha256" ] || stop "no release-cert.sha256 committed (README: Release)"
+want=$(hex < "$src/release-cert.sha256")
+printf '%s' "$want" | grep -Eqx '[0-9a-f]{64}' || stop "release-cert.sha256 is not one SHA-256"
+name=$(sed -n 's/^ *versionName = "\([0-9A-Za-z._]*\)"$/\1/p' "$src/app/build.gradle.kts")
+code=$(sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p' "$src/app/build.gradle.kts")
+one "$name" && one "$code" || stop "cannot read one version from app/build.gradle.kts"
+for d in "$out"/*-"$code"; do [ ! -e "$d" ] || stop "$d exists: raise versionCode in app/build.gradle.kts"; done
+dest="$out/$name-$code"
+
+(cd "$src" && ./check </dev/null) || fail "./check is not green"
+# On stdin Gradle could swallow a password typed early.
+(cd "$src" && lim ./gradlew :app:clean :app:assembleRelease :app:bundleRelease --console=plain -q </dev/null)
+st=$?; [ $st = 0 ] || fail "the build failed$(late $st)"
+apk="$src/app/build/outputs/apk/release/app-release-unsigned.apk"
+aab="$src/app/build/outputs/bundle/release/app-release.aab"
+map="$src/app/build/outputs/mapping/release/mapping.txt"
+for f in "$apk" "$aab" "$map"; do [ -s "$f" ] || fail "the build left no ${f#"$src"/}"; done
+
+# 3. Sign.
+s="$work/snake-$name-$code"
+printf 'Key password: ' >&2
+IFS= read -rs pw && [ -n "$pw" ] || fail "no password given"
+echo >&2
+# v4 would add a separate .idsig file, which only serves adb's incremental installs.
+printf '%s\n' "$pw" | lim "$bt/apksigner" sign --ks "$key" --ks-key-alias snake --ks-pass stdin \
+  --v4-signing-enabled false --out "$s.apk" "$apk" >"$work/log" 2>&1
+st=$?; [ $st = 0 ] || { cat "$work/log" >&2; fail "signing the APK failed: wrong password?$(late $st)"; }
+printf '%s\n' "$pw" | lim "$jdk/jarsigner" -keystore "$key" -signedjar "$s.aab" "$aab" snake >"$work/log" 2>&1
+st=$?; [ $st = 0 ] || { cat "$work/log" >&2; fail "signing the bundle failed$(late $st)"; }
+unset pw
+
+# 4. Believe nothing until checked. The fingerprint is what makes an update installable over the
+# last release, so a remade or borrowed key is refused here.
+[ -s "$s.apk" ] && [ -s "$s.aab" ] || fail "a signed file is empty"
+lim "$bt/apksigner" verify --print-certs "$s.apk" >"$work/log" 2>/dev/null || fail "the APK's signature does not verify"
+got=$(sed -n 's/.*certificate SHA-256 digest: //p' "$work/log" | hex)
+[ "$got" = "$want" ] || fail "the APK is signed by another key: $got"
+lim "$bt/aapt2" dump badging "$s.apk" >"$work/log" 2>/dev/null || fail "cannot read the APK"
+grep -q "^package: name='dev.chavan.snake' versionCode='$code' versionName='$name' " "$work/log" || fail "the APK has another name or version"
+grep -q "^application: .*icon='res/" "$work/log" || fail "the APK has no icon"
+! grep -q "^application-debuggable" "$work/log" || fail "the APK is debuggable"
+# No one bundle check is enough: -verify passes an unsigned bundle, keytool passes one with an entry
+# added after signing. -strict gives exactly 4 for a sound bundle with a self-signed key; 20 means
+# an unsigned entry, and anything else (1: it could not look) is no proof either.
+lim "$jdk/jarsigner" -verify "$s.aab" >/dev/null 2>&1 || fail "the bundle's signature does not verify"
+lim "$jdk/jarsigner" -verify -strict "$s.aab" >/dev/null 2>&1; st=$?
+[ $st = 4 ] || fail "the bundle has unsigned entries, or could not be checked (exit $st)"
+lim "$jdk/keytool" -printcert -jarfile "$s.aab" >"$work/log" 2>/dev/null || fail "cannot read the bundle's certificate"
+got=$(sed -n 's/^.*SHA256: //p' "$work/log" | hex)
+[ "$got" = "$want" ] || fail "the bundle is signed by another key: ${got:-none}"
+
+# 5. Keep what reading a crash report will need, then one rename.
+rm "$work/log" && cp "$map" "$work/mapping.txt" && printf '%s\n' "$commit" >"$work/commit" || fail "cannot finish $work"
+[ ! -e "$dest" ] && mv "$work" "$dest" || fail "cannot move the release to $dest"
+work=   # no longer ours: the next release may already be using that name
+echo "made $dest:"; ls -l "$dest"

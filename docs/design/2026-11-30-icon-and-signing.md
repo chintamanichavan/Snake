@@ -56,20 +56,24 @@ takes only bundles for new apps, and Play is why signing was asked for.
   days), at `~/.android-keys/snake.jks` (folder mode 700). `./release` never creates a key.
 - **Fingerprint:** the certificate's SHA-256, which is public, is committed in `release-cert.sha256`.
   Both files must match it, so a remade or wrong key is refused. Missing file: exit 2.
-- **`./release`:** bash 3.2, no arguments, any folder. Sets its own JDK and PATH like `./check`;
-  build-tools pinned to 36.0.0.
-  1. Exit 2 if key, fingerprint, JDK or SDK is missing, `git status` fails or is not empty
-     (untracked files count), or this version's folder already exists.
-  2. Runs `./check`, then builds.
-  3. Reads the password (`IFS= read -rs`; echo restored on Ctrl-C; not exported; unset after use;
-     the prompt has no time limit, every command does) and feeds it by `printf` to each tool.
-  4. `apksigner` signs the APK, `jarsigner` the bundle, in a temporary folder.
-  5. APK: `apksigner verify`, fingerprint, icon present (`aapt2`). Bundle: `jarsigner -verify`
-     exits 0, strict bit 16 clear, fingerprint. Both non-empty.
+- **`./release`:** bash 3.2, no arguments, any folder. Starts again with an empty environment, sets
+  its own JDK and PATH; build-tools pinned to 36.0.0.
+  1. Exit 2 if the key, JDK, SDK or `local.properties` is missing, others can read the key, `git
+     status` fails or is not empty, or another release is running (`.work` is work folder and lock).
+  2. Exports the commit with `git archive` to a temporary folder; reads the fingerprint and version
+     there; refuses a `versionCode` already released; runs `./check` and builds **there**, so what
+     is recorded is what was built.
+  3. Reads the password (`IFS= read -rs`, echo restored on Ctrl-C, never exported, unset after use;
+     the prompt has no time limit, every other command does) and pipes it to each tool.
+  4. `apksigner` signs the APK (v3), `jarsigner` the bundle.
+  5. APK: verifies, fingerprint, id, version, icon, not debuggable. Bundle: `jarsigner -verify`
+     exits 0, `-strict` exits exactly 4 (measured: a sound bundle with a self-signed key),
+     fingerprint.
   6. Adds R8's `mapping.txt` and the commit, then one rename to
-     `build/release/<versionName>-<versionCode>/`. Any failure exits 1 and leaves no folder.
-- **Test override** for key, fingerprint and output folder only when `RELEASE_TEST=1`, and never
-  into `build/release/`.
+     `~/snake-releases/<versionName>-<versionCode>/` (outside the repo, so a clean cannot lose a
+     mapping or forget a used version). Any failure exits 1 and leaves no folder.
+- **Test overrides** only when `RELEASE_TEST=1`, announced, and never into the repo or
+  `~/snake-releases`.
 - `.gitignore`: `*.jks`, `*.keystore`, `*.p12`, `keystore.properties`.
 
 ## Risks
@@ -115,3 +119,27 @@ takes only bundles for new apps, and Play is why signing was asked for.
 - **Rejected:** 1's simpler option (no bundle), because Play is the reason for signing; 17's running
   the UI tests on the minified build, because it needs keep rules that would make the tested build
   differ from the shipped one.
+
+## Review of step 2 (failure-reviewer 19 findings, test-auditor 17 and 83 mutants)
+Both reviewed the first version; the script was then reworked as described above.
+- **Acted on (failure review):** 1, 2, 6 build from an export of the commit; 3 exact strict result;
+  5 empty environment; 7 releases outside `build/`, guard on `versionCode`; 8 no stdin for Gradle;
+  10 an interrupt test that can fail, and Ctrl-C on a real terminal; 11 override tests; 12, 13, 14
+  one lock, terminal restored first, a leftover folder is reported; 15, 16, 18, 19.
+- **Accepted:** 4 the bundle's contents are not read (it would need bundletool, a new dependency;
+  the same build makes both, and the header says so). 9 a killed Gradle client may leave its daemon
+  finishing in the deleted copy; `./check`'s own handling of Ctrl-C is unchanged.
+- **Not done here:** 17 the Gradle wrapper has no pinned hash: a separate change.
+- **Acted on (test audit):** 1 version-independent; 2, 3, 4 (not HUP), 5 to 10, 11 (not file modes),
+  12, 13, 15, 16, 17.
+- **Rejected:** 14 running the suite under an empty environment: the script now makes its own, and a
+  test sets stray variables of each kind against it.
+
+## Second test audit of the reworked script (19 findings, from reading; 9 mutants run afterwards)
+- **Acted on:** 1 a finished release's clean-up could delete the next one's folder (bug); 2 tests tied
+  to version 1.0-1; 3, 5 to 13 and 17 stronger tests (17 not the temporary folder); 4 `--clean` by
+  hand is refused; 16 the hung-build message; 19 the environment comment.
+- **Not done:** 14 a lower `versionCode` than the last is accepted (Android and Play refuse it);
+  15 and 18 cases that are hard to observe or need a full disk.
+- **Mutants:** 8 of 9 caught. The ninth removed a UTF-8 setting; accented passwords work without
+  it, so it was removed for good.
