@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The game's own colours (SnakeView), for the icon. IconTest checks they match. -->
+<resources>
+    <color name="icon_background">#0C110F</color>
+    <color name="icon_head">#7CE08C</color>
+    <color name="icon_tail">#268050</color>
+    <color name="icon_food">#FF705C</color>
+</resources>
