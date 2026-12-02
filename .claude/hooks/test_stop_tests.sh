@@ -58,17 +58,30 @@ check "runs in its own project folder"           2 "$first" 'echo "P > $(pwd) FA
 unset CLAUDE_PROJECT_DIR
 
 # A hang is stopped by the hook's own watchdog, never counted as a pass, and leaves
-# nothing running. sleep 3705 is a value nothing else on the machine is likely to use.
+# nothing running. The process id makes the sleep this run's own, so another run of this suite
+# at the same time (./release runs ./check too) is not mistaken for a leftover.
+hang="sleep 3705.$$"
+# gone PATTERN: 0 once no process matches (waiting up to 2 s for a killed one to exit), 1 if one
+# is still running, 2 if pgrep itself fails, so a broken pgrep cannot look like a clean exit.
+gone() { local n=0 st; while :; do pgrep -qx -f "$1"; st=$?; [ $st = 1 ] && return 0; [ $st = 0 ] || return 2
+  [ $n -ge 20 ] && return 1; sleep 0.1; n=$((n+1)); done; }
+# The check can see a live one: without this, a pgrep that never matches would pass everything.
+$hang & s=$!; sleep 0.2; gone "$hang"; [ $? = 1 ] && echo "ok   a live hang is seen" || { echo "FAIL a live hang is not seen"; fail=1; }
+kill $s; wait $s 2>/dev/null; gone "$hang" && echo "ok   a killed one is not" || { echo "FAIL a killed hang still shows"; fail=1; }
+# Another run's hang must not count against this one (the bug: two suites at once).
+sleep 3705.1 & other=$!
 start=$(date +%s)
-SNAKE_HOOK_LIMIT=1 check "hung tests time out, not a pass" 1 "$first" "sleep 3705" "did not finish"
+SNAKE_HOOK_LIMIT=1 check "hung tests time out, not a pass" 1 "$first" "$hang" "did not finish"
 [ $(( $(date +%s) - start )) -lt 10 ] && echo "ok   timeout fires on time" || { echo "FAIL timeout took too long"; fail=1; }
-pgrep -qx -f 'sleep 3705' && { echo "FAIL hung command left running"; fail=1; } || echo "ok   hung command is killed"
+gone "$hang" && echo "ok   hung command is killed" || { echo "FAIL hung command left running"; fail=1; }
+kill $other; wait $other 2>/dev/null
 
 # The temp log is removed on every path.
 scratch=$(mktemp -d)
 TMPDIR="$scratch" check "temp log: pass path" 0 "$first" true
 TMPDIR="$scratch" check "temp log: block path" 2 "$first" "$red"
-SNAKE_HOOK_LIMIT=1 TMPDIR="$scratch" check "temp log: timeout path" 1 "$first" "sleep 3705"
+SNAKE_HOOK_LIMIT=1 TMPDIR="$scratch" check "temp log: timeout path" 1 "$first" "$hang"
+gone "$hang" && echo "ok   the second hung command is killed" || { echo "FAIL the second hung command left running"; fail=1; }
 [ -z "$(/bin/ls -A "$scratch")" ] && echo "ok   temp logs removed" || { echo "FAIL temp logs left: $(/bin/ls -A "$scratch")"; fail=1; }
 rm -rf "$scratch"
 

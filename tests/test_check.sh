@@ -38,9 +38,18 @@ expect "no Android SDK exits 2, not 1" 2 "could not run" -- env ANDROID_HOME= AN
 cp "$D/local.properties" "$c/"
 
 # A hung suite is stopped by check's own limit and leaves nothing running.
-printf '#!/bin/bash\nsleep 3704\n' > "$c/.claude/hooks/test_stop_tests.sh"
+hang="sleep 3704.$$"   # this run's own, so a parallel run is not mistaken for a leftover
+# gone PATTERN: 0 once no process matches (waiting up to 2 s for a killed one to exit), 1 if one
+# is still running, 2 if pgrep itself fails, so a broken pgrep cannot look like a clean exit.
+gone() { local n=0 st; while :; do pgrep -qx -f "$1"; st=$?; [ $st = 1 ] && return 0; [ $st = 0 ] || return 2
+  [ $n -ge 20 ] && return 1; sleep 0.1; n=$((n+1)); done; }
+$hang & s=$!; sleep 0.2; gone "$hang"; [ $? = 1 ] && ok "a live hang is seen" || bad "a live hang is not seen"
+kill $s; wait $s 2>/dev/null
+sleep 3704.1 & other=$!   # another run's: must not count against this one
+printf '#!/bin/bash\n%s\n' "$hang" > "$c/.claude/hooks/test_stop_tests.sh"
 expect "a hung suite exits 2" 2 "did not finish" -- env CHECK_TEST=1 CHECK_LIMIT=20 "$c/check"
-pgrep -qx -f 'sleep 3704' && bad "hung suite left running" || ok "hung suite is killed"
+gone "$hang" && ok "hung suite is killed" || bad "hung suite left running"
+kill $other; wait $other 2>/dev/null
 rm -rf "$c"
 
 [ "$fail" = 0 ] && echo "all passed"
