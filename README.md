@@ -48,3 +48,41 @@ sent no input at all and arrow keys never arrived.
 it cannot finish a turn while `testDebugUnitTest` fails or the code does not compile.
 Other problems (no JDK, no Android SDK) are shown as an error, never blocked on.
 Tests for the hook: `.claude/hooks/test_stop_tests.sh` (add `--gradle` for real runs).
+
+## Release
+
+`./release` makes a signed APK (to install directly) and app bundle (for Google Play) in
+`~/snake-releases/<version>/`, with R8's `mapping.txt` (needed to read crash reports) and the
+commit it was built from. It builds from that commit, not the working folder, checks both files
+against the committed fingerprint, and leaves no release folder if anything fails. Tests:
+`tests/test_release.sh` (about 2 minutes, run by hand).
+
+**Once: make the key.** In your own terminal (Claude never handles it), from this folder. Choose a
+long password; `keytool` asks for it. macOS has no Java of its own, so use Android Studio's.
+
+    cd ~/Desktop/Computer_Science/Snake
+    k="/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/keytool"
+    mkdir -m 700 ~/.android-keys
+    "$k" -genkeypair -keystore ~/.android-keys/snake.jks -storetype PKCS12 -alias snake \
+      -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Snake"
+    chmod 600 ~/.android-keys/snake.jks
+    "$k" -list -v -keystore ~/.android-keys/snake.jks -alias snake | sed -n 's/^.*SHA256: //p' > release-cert.sha256
+    cat release-cert.sha256
+
+The last line must show one line of 32 pairs like `AB:12:...`. If it is empty (a mistyped password),
+run the `-list` line again. Commit `release-cert.sha256`: it is public, and it stops a release
+signed by any other key.
+
+**Back up the key file and its password, apart.** Lose either and apps installed from your APKs
+can never be updated. Anyone with both can publish updates as you.
+
+**Each release:** raise `versionCode` (and `versionName`) in `app/build.gradle.kts`, commit, then
+`./release`. It refuses a `versionCode` it has made before.
+
+**Google Play.** When enrolling in Play App Signing, choose to **upload this key** as the app
+signing key. If Google makes its own key instead, Play installs and your APKs can never update each
+other. (From memory of Play's rules: check them then.) `dev.chavan.snake` cannot change once
+published.
+
+**Release over debug:** Android will not install one over the other (different keys). Uninstalling
+first removes that install's scores and ghosts (Android backup may bring them back later).

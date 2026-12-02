@@ -80,7 +80,7 @@ takes only bundles for new apps, and Play is why signing was asked for.
 - **Losing the key or password.** Direct installs can never be updated again. README says to back
   up both; the user owns this.
 - **Leaking the key.** Outside the repo and ignored by name; useless without the password. The
-  guard and deny rules do **not** cover `~/.android-keys` (decision for the user below).
+  guard and deny rules cover `~/.android-keys` (dotfiles commit 5f390a7).
 - **R8 breaks the app only in release.** Covered by playing the signed build on the emulator.
 - **Release over debug** needs an uninstall, which clears that install's data. The debug suite
   therefore runs before the smoke test.
