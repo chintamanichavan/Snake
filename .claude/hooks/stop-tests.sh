@@ -31,23 +31,31 @@ else
 fi
 
 log=$(mktemp) || { echo "stop hook: cannot create a temp log; tests not run" >&2; exit 1; }
-trap 'rm -f "$log"' EXIT
+mark="$log.watchdog"   # the watchdog creates it before it kills
+trap 'rm -f "$log" "$mark"' EXIT
 
 # macOS has no timeout(1). Job control gives each background job its own process
-# group, so the watchdog can stop the whole tree, not just the shell.
+# group, so the watchdog can stop the whole tree, not just the shell. It leaves a mark
+# first, so tests killed by any other signal (a crash) are not called a timeout.
 set -m
 sh -c "$cmd" </dev/null >"$log" 2>&1 &
 pid=$!
-( sleep "$limit"; kill -TERM -- -"$pid" ) >/dev/null 2>&1 &
+( sleep "$limit"; : > "$mark"; kill -TERM -- -"$pid" ) >/dev/null 2>&1 &
 dog=$!
-wait "$pid"
+# Wait and reap with stderr closed: job control reports a killed job as Terminated (or a
+# crash as Segmentation fault), and that line would reach Claude with the block message.
+wait "$pid" 2>/dev/null
 status=$?
-# Reap the stopped watchdog with stderr closed: job control would report it as Terminated,
-# and that line would reach Claude with the block message.
 { kill -TERM -- -"$dog"; wait "$dog"; } 2>/dev/null
-[ $status = 0 ] && exit 0
-if [ $status -ge 128 ]; then
+# The mark alone decides a timeout, before anything else (tests may trap TERM and exit with
+# any status, 0 included: timed-out tests are never a pass); only statuses 129-192 are signals.
+if [ -e "$mark" ]; then
   printf 'stop hook: tests did not finish in %ss and were stopped. Not a pass.\n' "$limit" >&2
+  exit 1
+fi
+[ $status = 0 ] && exit 0
+if [ $status -gt 128 ] && [ $status -le 192 ]; then
+  printf 'stop hook: tests died from signal %s. Not a pass.\n' "$((status - 128))" >&2
   exit 1
 fi
 

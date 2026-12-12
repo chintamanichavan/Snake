@@ -5,8 +5,9 @@ GitHub. Rules and layout (`Game.kt`, `Board.kt`) have no Android code and are un
 
 ## Check
 `./check` runs the JVM unit tests and the Stop hook's own tests. About 3 s warm. Exit 0 green,
-1 a test failed (JUnit failure or Kotlin compile error), 2 could not run (no JDK or SDK).
-Commits run it through the pre-commit hook. `tests/test_check.sh` tests it (~40 s).
+1 a test failed (JUnit failure, Kotlin compile error, or a suite that crashed: "died from
+signal N"), 2 could not run (no JDK or SDK, or a suite past its time limit).
+Commits run it through the pre-commit hook. `tests/test_check.sh` tests it (~70 s).
 Not covered: UI tests, `./gradlew connectedDebugAndroidTest`, which need the emulator running:
 `~/Library/Android/sdk/emulator/emulator -avd Snake_Pixel`.
 

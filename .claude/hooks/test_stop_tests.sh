@@ -71,10 +71,20 @@ kill $s; wait $s 2>/dev/null; gone "$hang" && echo "ok   a killed one is not" ||
 # Another run's hang must not count against this one (the bug: two suites at once).
 sleep 3705.1 & other=$!
 start=$(date +%s)
-SNAKE_HOOK_LIMIT=1 check "hung tests time out, not a pass" 1 "$first" "$hang" "did not finish"
+SNAKE_HOOK_LIMIT=1 check "hung tests time out, not a pass" 1 "$first" "$hang" "did not finish" "Terminated"
 [ $(( $(date +%s) - start )) -lt 10 ] && echo "ok   timeout fires on time" || { echo "FAIL timeout took too long"; fail=1; }
 gone "$hang" && echo "ok   hung command is killed" || { echo "FAIL hung command left running"; fail=1; }
 kill $other; wait $other 2>/dev/null
+
+# Tests killed by a signal that is not the watchdog's crashed: not a pass, signal named.
+check "crashed tests are named, not a timeout" 1 "$first" 'kill -SEGV $$' "died from signal 11" "did not finish"
+check "crashed tests are reported quietly" 1 "$first" 'kill -SEGV $$' "died from signal 11" "Segmentation fault"
+SNAKE_HOOK_LIMIT=1 check "tests trapping TERM still time out" 1 "$first" "trap 'exit 1' TERM; sleep 3718.$$ & wait" "did not finish"
+pkill -x -f "sleep 3718.$$" 2>/dev/null
+# Tests that trap TERM and exit 0 at the limit timed out: never a pass, so the stop stays blocked.
+SNAKE_HOOK_LIMIT=1 check "tests exiting 0 at the limit are not a pass" 1 "$first" "trap 'exit 0' TERM; sleep 3723.$$ & wait" "did not finish"
+pkill -x -f "sleep 3723.$$" 2>/dev/null
+check "exit 255 is not called a signal" 1 "$first" 'exit 255' "" "died from signal"
 
 # The temp log is removed on every path.
 scratch=$(mktemp -d)
